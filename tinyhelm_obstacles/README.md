@@ -6,9 +6,9 @@ It reports a status to the helm and offers a revised path, and the helm decides 
 
 ## Nodes
 
-Four, plus a second instance of the scan converter:
+Four, plus two more instances of the scan converter:
 
-- `scan_to_cloud` (C++), LaserScan to PointCloud2. Runs twice, once per input stream
+- `scan_to_cloud` (C++), LaserScan to PointCloud2. Runs three times, once per lidar stream
 - `costmap_node.py`, accumulates evidence into a scrolling local grid
 - `planner_node.py`, answers plan requests with a Theta* route, and watches a route for intrusions
 - `obstacle_monitor_node.py`, tracks mission progress, decides when to ask for a replan, reports to the helm
@@ -17,20 +17,31 @@ They are split this way because the planner holds no mission state at all. Every
 
 ## Input points
 
-There are three point clouds the obstacle node accepts: reliable, unreliable and free.
+There are four point clouds the obstacle node accepts: static, dynamic, unreliable and free.
 
 Generally speaking the helm assumes this:
-- reliable points have been confirmed by multiple sensors and we can treat them as correctly registered obstacles
-- unreliable points might be correct, or might just be noise, so they're only used for keeping costmap entires from reliable points alive, and extending them out further
-- free points and the opposite of reliable, and clear the costmap where open water is confirmed traversable, which helps with faster clearance of spaces where dynamic obstacles have smeared a large blocked area along the costmap
+- static points have been confirmed by multiple sensors as something that stays put, such as a shore, a pier or a buoy, and we can treat them as correctly registered obstacles that are worth remembering for a long time
+- dynamic points have been confirmed the same way, but as something that moves, such as a vessel or a swimmer, so they are only worth remembering briefly
+- unreliable points might be correct, or might just be noise, so they're only used for keeping existing costmap entries alive, and extending them out further
+- free points are the opposite, and clear the costmap where open water is confirmed traversable, which helps with faster clearance of spaces where dynamic obstacles have smeared a large blocked area along the costmap
 
-By default, two `scan_to_cloud` nodes are spun up to turn laserscans into inputs for the reliable and unreliable cloud, which has to do with wasrt_ros integration.
+The static, dynamic and free clouds are expected from `ewasr_panoptic_ros` in the `/panoptic` namespace. Its ground projector publishes `static_cloud`, `dynamic_cloud` and `free_cloud` directly, while its lidar verifier publishes `scan_static` and `scan_dynamic`, which two `scan_to_cloud` nodes turn into the same two clouds. A third turns `/scan_filtered` into the unreliable cloud.
+
+## Static and dynamic layers
+
+Static and dynamic evidence is kept in two separate layers, each with its own decay, and a cell is an obstacle if either layer says so. The camera's classification is not perfect, since a detector can lose a vessel for a frame or only recognise it after the lidar has already seen it, so dynamic evidence is allowed to take over static evidence where the two meet:
+
+- a dynamic point moves all static evidence in its cell and the four neighbouring cells into the dynamic layer, capped at the dynamic layer's memory. Repeated every frame, an object recognised late is taken over gradually from the cells it is seen in
+- a static point landing on a cell with any dynamic evidence counts as dynamic instead, so a vessel that flickers to static for a frame does not leave static cells behind
+- unreliable points keep alive both layers, but only extend dynamic evidence into cells with no static evidence. Otherwise a vessel moored against a pier would spread its dynamic evidence along the whole pier, cell by cell, and the pier would be forgotten as soon as it left view
+
+The cells a moored vessel actually touches do become dynamic and stay so while they are seen, so that part of a pier is forgotten as quickly as a vessel once it is out of view.
 
 ## Evidence, not hit counts
 
 Cells accumulate seconds observed rather than numbers of returns. A cell earns at most one credit per `confirm_period` however many points land in it, so a dense sensor and a sparse one agree on what an obstacle is, and standing still next to something does not inflate it into certainty faster than passing it slowly.
 
-A cell counts as an obstacle after `confirm_seconds` and saturates at `memory_seconds`. When it stops being observed there is a `grace_seconds` window before anything decays, then it drains at `forget_ratio` seconds of silence per second of observation, so forgetting is deliberately slower than learning. Something seen for a long time survives a while behind the vessel; something glimpsed once does not.
+Each layer has its own `confirm_seconds`, `memory_seconds`, `grace_seconds` and `forget_ratio`. A cell counts as an obstacle after `confirm_seconds` and saturates at `memory_seconds`. When it stops being observed there is a `grace_seconds` window before anything decays, then it drains at `forget_ratio` seconds of silence per second of observation, so forgetting is deliberately slower than learning. Something seen for a long time survives a while behind the vessel; something glimpsed once does not.
 
 The grid is a window of `costmap_size` metres that scrolls with the vessel, and information falls off the trailing edge. It only scrolls once the vessel has moved `scroll_hysteresis_cells`, so working back and forth across a cell boundary does not shed the trailing edge over and over.
 
@@ -69,11 +80,15 @@ The monitor advances its progress and redraws its corridor on the steady report,
 Set in `tinyhelm_core/param/obstacles.yaml`. Frames come from the global `/robot_frame` and `/planning_frame`.
 
 ```yaml
-tinyhelm_scan_to_reliable_cloud:
+tinyhelm_scan_to_static_cloud:
     frame: laser
-    # points used for new obstacles
-    scan_topic: /scan_verified
-    cloud_topic: /reliable_cloud
+    scan_topic: /panoptic/scan_static
+    cloud_topic: /panoptic/static_cloud
+
+tinyhelm_scan_to_dynamic_cloud:
+    frame: laser
+    scan_topic: /panoptic/scan_dynamic
+    cloud_topic: /panoptic/dynamic_cloud
 
 tinyhelm_scan_to_unreliable_cloud:
     frame: laser
@@ -89,10 +104,19 @@ tinyhelm_obstacles:
     soft_radius: 8.0
 
     confirm_period: 0.2
-    confirm_seconds: 0.8
-    memory_seconds: 120.0
-    grace_seconds: 3.0
-    forget_ratio: 2.0
+
+    # A saturated cell disappears grace_seconds + memory_seconds * forget_ratio after it was last seen
+    static:
+        confirm_seconds: 0.8
+        memory_seconds: 300.0
+        grace_seconds: 10.0
+        forget_ratio: 4.0
+
+    dynamic:
+        confirm_seconds: 0.8
+        memory_seconds: 4.0
+        grace_seconds: 2.0
+        forget_ratio: 2.0
 
     # Downsampling for the heuristic layer, only ever used to estimate cost. 4 * 0.5 m = 2 m cells
     coarse_factor: 4
@@ -109,9 +133,9 @@ tinyhelm_obstacles:
 
 ## Subscribed Topics
 
-- `/scan_verified` (LaserScan) and `/scan_filtered` (LaserScan), the two input streams
+- `/panoptic/scan_static`, `/panoptic/scan_dynamic` and `/scan_filtered` (LaserScan), the three lidar streams
 
-- `/reliable_cloud`, `/unreliable_cloud`, `/free_cloud` (PointCloud2), what the costmap actually consumes. The first two come from the scan converters; `free_cloud` is an optional clearing stream if you have a source of known-empty space
+- `/panoptic/static_cloud`, `/panoptic/dynamic_cloud`, `/unreliable_cloud`, `/panoptic/free_cloud` (PointCloud2), what the costmap actually consumes. The scan converters publish into the first three, and `ewasr_panoptic_ros` also publishes its camera projections into the static, dynamic and free clouds
 
 - `/obstacles/clear_costmap` (Empty), wipes all accumulated evidence
 

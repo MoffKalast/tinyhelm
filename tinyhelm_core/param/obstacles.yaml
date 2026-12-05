@@ -1,9 +1,16 @@
-tinyhelm_scan_to_reliable_cloud:
+tinyhelm_scan_to_static_cloud:
     frame: laser
 
-     # points used for new obstacles
-    scan_topic: /scan_verified
-    cloud_topic: /reliable_cloud
+    # lidar points on static obstacles, used for new obstacles that decay slowly
+    scan_topic: /panoptic/scan_static
+    cloud_topic: /panoptic/static_cloud
+
+tinyhelm_scan_to_dynamic_cloud:
+    frame: laser
+
+    # lidar points on dynamic obstacles, used for new obstacles that decay quickly and take over static cells they touch
+    scan_topic: /panoptic/scan_dynamic
+    cloud_topic: /panoptic/dynamic_cloud
 
 tinyhelm_scan_to_unreliable_cloud:
     frame: laser
@@ -29,17 +36,24 @@ tinyhelm_obstacles:
     # Evidence is measured in seconds observed, not in hits. A cell earns at most one credit per confirm_period however many returns land in it.
     confirm_period: 0.2
 
-    # How long something must be seen before it counts as an obstacle.
-    confirm_seconds: 0.8
+    # Each layer decays on its own terms. A cell is an obstacle if either layer says so.
+    # confirm_seconds: how long something must be seen before it counts as an obstacle.
+    # memory_seconds: max total accumulated seconds per cell.
+    # grace_seconds: gap in observations tolerated before we start decaying a cell.
+    # forget_ratio: seconds of silence needed to undo one second of observation.
+    # A saturated cell disappears grace_seconds + memory_seconds * forget_ratio after it was last seen.
+    static:
+        confirm_seconds: 0.8
+        memory_seconds: 300.0
+        grace_seconds: 10.0
+        forget_ratio: 4.0
 
-    # Max total accumulated seconds per cell.
-    memory_seconds: 120.0
-
-    # Gap in observations tolerated before we start decaying a cell.
-    grace_seconds: 3.0
-
-    # Seconds of silence needed to undo one second of observation.
-    forget_ratio: 2.0
+    # Static points landing on a cell with any dynamic evidence count as dynamic instead.
+    dynamic:
+        confirm_seconds: 0.8
+        memory_seconds: 4.0
+        grace_seconds: 2.0
+        forget_ratio: 2.0
 
     # Downsampling factor for the heuristic layer. Only ever used to estimate cost, 4 * 0.5 m = 2 m cells
     coarse_factor: 4

@@ -9,7 +9,8 @@
 	<rosparam file="$(arg planner_config)" command="load"/>
 	<rosparam file="$(arg obstacles_config)" command="load"/>
 
-	<node name="tinyhelm_scan_to_reliable_cloud" pkg="tinyhelm_obstacles" type="scan_to_cloud" output="screen"/>
+	<node name="tinyhelm_scan_to_static_cloud" pkg="tinyhelm_obstacles" type="scan_to_cloud" output="screen"/>
+	<node name="tinyhelm_scan_to_dynamic_cloud" pkg="tinyhelm_obstacles" type="scan_to_cloud" output="screen"/>
 	<node name="tinyhelm_scan_to_unreliable_cloud" pkg="tinyhelm_obstacles" type="scan_to_cloud" output="screen"/>
 
 	<node name="tinyhelm_costmap" pkg="tinyhelm_obstacles" type="costmap_node.py" output="screen"/>

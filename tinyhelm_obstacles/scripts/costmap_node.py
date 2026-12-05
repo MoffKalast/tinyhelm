@@ -35,11 +35,9 @@ class CostmapNode:
 			self.res,
 			size_cells,
 			soft_radius=self.soft_radius,
-			confirm_seconds=self.params.get('confirm_seconds'),
-			memory_seconds=self.params.get('memory_seconds'),
-			grace_seconds=self.params.get('grace_seconds'),
-			forget_ratio=self.params.get('forget_ratio'),
 			confirm_period=self.params.get('confirm_period'),
+			static=self.params.get('static'),
+			dynamic=self.params.get('dynamic'),
 			scroll_hysteresis_cells=self.params.get('scroll_hysteresis_cells'),
 		)
 
@@ -50,9 +48,7 @@ class CostmapNode:
 
 		self.clear_sub = rospy.Subscriber("/obstacles/clear_costmap", Empty, self.clear_callback, queue_size=1)
 
-		self.reliable_sub = rospy.Subscriber("/reliable_cloud", PointCloud2, self.reliable_callback, queue_size=2)
-		self.unreliable_sub = rospy.Subscriber("/unreliable_cloud", PointCloud2, self.unreliable_callback, queue_size=2)
-		self.free_sub = rospy.Subscriber("/free_cloud", PointCloud2, self.free_callback, queue_size=2)
+		self.subscribe_clouds()
 
 		rospy.loginfo("costmap: %.0fm window at %.2fm (%d cells), soft radius %.1fm, frame %s", self.extent, self.res, size_cells, self.soft_radius, self.planning_frame)
 
@@ -69,16 +65,13 @@ class CostmapNode:
 		self.enabled = msg.data
 
 		if self.enabled:
-			self.reliable_sub = rospy.Subscriber("/reliable_cloud", PointCloud2, self.reliable_callback, queue_size=2)
-			self.unreliable_sub = rospy.Subscriber("/unreliable_cloud", PointCloud2, self.unreliable_callback, queue_size=2)
-			self.free_sub = rospy.Subscriber("/free_cloud", PointCloud2, self.free_callback, queue_size=2)
+			self.subscribe_clouds()
 
 			self.timer = rospy.Timer(rospy.Duration(0.1), self.maintain)
 			rospy.loginfo("Costmap enabled")
 		else:
-			self.reliable_sub.unregister()
-			self.unreliable_sub.unregister()
-			self.free_sub.unregister()
+			for sub in self.cloud_subs:
+				sub.unregister()
 
 			if self.timer is not None:
 				self.timer.shutdown()
@@ -91,6 +84,14 @@ class CostmapNode:
 
 			self.publish(snapshot, origin_x, origin_y)
 			rospy.loginfo("Costmap disabled")
+
+	def subscribe_clouds(self):
+		self.cloud_subs = [
+			rospy.Subscriber("/panoptic/static_cloud", PointCloud2, self.static_callback, queue_size=2),
+			rospy.Subscriber("/panoptic/dynamic_cloud", PointCloud2, self.dynamic_callback, queue_size=2),
+			rospy.Subscriber("/unreliable_cloud", PointCloud2, self.unreliable_callback, queue_size=2),
+			rospy.Subscriber("/panoptic/free_cloud", PointCloud2, self.free_callback, queue_size=2),
+		]
 
 	def wait_for_position(self):
 		while not rospy.is_shutdown() and self.enabled:
@@ -125,8 +126,11 @@ class CostmapNode:
 				return
 			self.grid.mark(observe(xy[0], xy[1], now))
 
-	def reliable_callback(self, msg):
-		self.ingest(msg, self.grid.observe_reliable)
+	def static_callback(self, msg):
+		self.ingest(msg, self.grid.observe_static)
+
+	def dynamic_callback(self, msg):
+		self.ingest(msg, self.grid.observe_dynamic)
 
 	def unreliable_callback(self, msg):
 		self.ingest(msg, self.grid.observe_unreliable)

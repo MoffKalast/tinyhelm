@@ -10,7 +10,11 @@ Only `/gnss/fix` and `/imu/data` come out. Something has to fuse those into the 
 
 ## Obstacles
 
-`sim_obstacles_node.py` raycasts against a list of polygons and publishes two LaserScans, `scan_verified` and `scan_filtered`, matching the two-stream input the obstacle package expects. Both carry gaussian range noise at `noise_sigma` and random dropouts at `dropout_probability`; the filtered stream additionally gets spurious returns at `speckle_rate`, which is what makes the reliable and unreliable split do any work. A pipeline that only ever sees clean scans will never demonstrate that it can tell chop from a buoy.
+`sim_obstacles_node.py` raycasts against static polygons and moving boats, and publishes three LaserScans matching what `ewasr_panoptic_ros` and the lidar filter feed the obstacle package: `/panoptic/scan_static` and `/panoptic/scan_dynamic` are clean returns inside the camera's field of view, split by whether they hit a polygon or a boat, and `/scan_filtered` is the full 360° scan. Only the filtered stream carries gaussian range noise at `noise_sigma`, random dropouts at `dropout_probability` and spurious returns at `speckle_rate`, which is what makes the verified and unreliable split do any work. A pipeline that only ever sees clean scans will never demonstrate that it can tell chop from a buoy.
+
+The field of view is set in `robot_frame`, so it does not depend on how the lidar is mounted: `fov_center` is its direction and `fov_width` its total width, both in radians, and it may wrap past astern for wide multi-camera setups. `sim.launch` passes both through as arguments.
+
+To reproduce YOLO losing an object for a frame, each boat's returns are reported as static instead of dynamic with `flicker_probability` per scan.
 
 Polygons can be set as a rosparam at launch:
 
@@ -22,13 +26,15 @@ or added and removed at runtime through Vizanti by publishing a Polygon to `/sim
 
 Runtime addition is how the appearing-obstacle scenarios are built: start a mission, drop a polygon onto the line, watch the evidence accumulate and the replan fire.
 
+Moving boats are added by publishing a polygon to `/sim/add_dynamic_obstacle`. Its bounding box is the area the boat roams. Each boat is a rectangle 2 to 8 m long and 0.35 times as wide, spawned at a random point in the box with a random heading and a constant speed between 0.1 and 3 m/s. Every 5 to 20 s it picks a new heading within 90° of its current one, and once it leaves the box it heads back to the box's centre, turning at 15°/s throughout. The box is a soft limit, so fast boats overshoot it by a few metres. `/sim/clear_obstacle_polygons` removes polygons and boats alike.
+
 ## Launch
 
 ```bash
 roslaunch tinyhelm_sim sim.launch
 ```
 
-Arguments: `fixed_frame`, `origin_lat`, `origin_lon`, `realtime_factor`, `rate`. Raising `realtime_factor` runs long survey missions faster than real time, though the controllers still tick at their own rates so pushing it far will change how the loops behave.
+Arguments: `fixed_frame`, `origin_lat`, `origin_lon`, `realtime_factor`, `rate`, `fov_center`, `fov_width`. Raising `realtime_factor` runs long survey missions faster than real time, and moves the boats faster to match, though the controllers still tick at their own rates so pushing it far will change how the loops behave.
 
 ## Params
 
@@ -76,6 +82,11 @@ lacunarity: 2.0
 ```yaml
 fixed_frame: local
 laser_frame: laser
+robot_frame: base_link
+
+# Camera field of view in robot_frame, radians
+fov_center: 0.0
+fov_width: 1.7453
 
 num_beams: 360
 max_range: 50.0
@@ -88,6 +99,12 @@ dropout_probability: 0.02
 # Only applied to the unreliable stream
 speckle_rate: 1.0
 
+# Chance per scan that a boat's returns are reported as static
+flicker_probability: 0.01
+
+# Should match sim_node's, so boats move at the right speed
+realtime_factor: 1.0
+
 polygons: []
 ```
 
@@ -97,7 +114,9 @@ polygons: []
 
 - `/sim/add_obstacle_polygon` (PolygonStamped)
 
-- `/sim/clear_obstacle_polygons` (Empty)
+- `/sim/add_dynamic_obstacle` (PolygonStamped), the area a new boat roams
+
+- `/sim/clear_obstacle_polygons` (Empty), removes polygons and boats
 
 ## Published Topics
 
@@ -105,8 +124,12 @@ polygons: []
 
 - `/imu/data` (Imu)
 
-- `/scan_verified` (LaserScan), the strict stream
+- `/panoptic/scan_static` (LaserScan), clean returns on polygons in the camera's view
+
+- `/panoptic/scan_dynamic` (LaserScan), clean returns on boats in the camera's view
 
 - `/scan_filtered` (LaserScan), the loose stream, with speckle
 
 - `/sim/obstacle_markers` (MarkerArray), latched, ground truth polygons
+
+- `/sim/dynamic_obstacle_markers` (MarkerArray), ground truth boats, every scan
